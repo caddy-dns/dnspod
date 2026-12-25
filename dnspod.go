@@ -27,6 +27,7 @@ func (r Record) RR() libdns.RR {
 // Provider wraps the provider implementation as a Caddy module.
 type Provider struct {
 	APIToken string `json:"api_token,omitempty"`
+	client   *dnspod.Client
 }
 
 func init() {
@@ -49,9 +50,9 @@ func (p *Provider) Provision(ctx caddy.Context) error {
 
 // UnmarshalCaddyfile sets up the DNS provider from Caddyfile tokens. Syntax:
 //
-// dnspod [<api_token>] {
-//     api_token <api_token>
-// }
+//	dnspod [<api_token>] {
+//	    api_token <api_token>
+//	}
 func (p *Provider) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 	for d.Next() {
 		if d.NextArg() {
@@ -120,7 +121,7 @@ func (p *Provider) AppendRecords(ctx context.Context, zone string, records []lib
 		if err != nil {
 			return addedRecords, err
 		}
-		addedRecords = append(addedRecords, p.toLibdnsRecord(created))
+		addedRecords = append(addedRecords, withID(libdnsRecord, created.ID))
 	}
 
 	return addedRecords, nil
@@ -148,7 +149,7 @@ func (p *Provider) SetRecords(ctx context.Context, zone string, records []libdns
 			if err != nil {
 				return setRecords, err
 			}
-			setRecords = append(setRecords, p.toLibdnsRecord(created))
+			setRecords = append(setRecords, withID(libdnsRecord, created.ID))
 			continue
 		}
 
@@ -162,10 +163,13 @@ func (p *Provider) SetRecords(ctx context.Context, zone string, records []libdns
 			if err != nil {
 				return setRecords, fmt.Errorf("update failed (%v) and fallback create also failed: %v", id, err)
 			}
-			setRecords = append(setRecords, p.toLibdnsRecord(created))
+			setRecords = append(setRecords, withID(libdnsRecord, created.ID))
 			continue
 		}
-		setRecords = append(setRecords, p.toLibdnsRecord(updated))
+		if updated.ID != "" {
+			id = updated.ID
+		}
+		setRecords = append(setRecords, withID(libdnsRecord, id))
 	}
 
 	return setRecords, nil
@@ -200,6 +204,9 @@ func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []lib
 }
 
 func (p *Provider) getClient() *dnspod.Client {
+	if p.client != nil {
+		return p.client
+	}
 	return dnspod.NewClient(dnspod.CommonParams{
 		LoginToken: p.APIToken,
 	})
@@ -224,6 +231,12 @@ func (p *Provider) getDomainID(zone string) (string, error) {
 	}
 
 	return "", fmt.Errorf("domain %s not found", zone)
+}
+
+// Record.Create and Record.Modify can omit type, value and TTL. Keep the
+// requested RR so DNS-01 solvers can match it and use its ID for cleanup.
+func withID(record libdns.Record, id string) Record {
+	return Record{base: record.RR(), ID: id}
 }
 
 func (p *Provider) toLibdnsRecord(record dnspod.Record) libdns.Record {
